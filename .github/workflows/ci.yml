@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: make lint
+      - run: make test-py
+
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install arm-none-eabi-gcc
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi
+      - run: arm-none-eabi-gcc --version | head -1
+      - name: Build STM32 image
+        run: make firmware
+      - name: Host tests (frame builder)
+        run: make test-c
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stm32_broadcast
+          path: |
+            stm32_broadcast/build/stm32_broadcast.elf
+            stm32_broadcast/build/stm32_broadcast.bin
