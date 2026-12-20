@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdint.h>
+#include "frame.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -35,6 +36,8 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+#define BUTTON_DEBOUNCE_MS  20u     /* input must stay stable this long */
+#define BROADCAST_VALUE     0x55u   /* the demo payload (was 0x555555 & 0xFF) */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -48,7 +51,9 @@ TIM_HandleTypeDef htim6;
 UART_HandleTypeDef huart2;
 
 /* USER CODE BEGIN PV */
-
+/* Set by the TIM6 interrupt, read and cleared by main(): `volatile` so the
+ * compiler re-reads it on every loop instead of caching it in a register. */
+static volatile uint8_t broadcast_due = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -98,23 +103,46 @@ int main(void)
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
 
+  static const char first_msg[] = "\r\n--- Raspberry / STM32 Communication ---\r\n";
+  /* sizeof - 1: don't put the string's NUL terminator on the wire. */
+  HAL_UART_Transmit(&huart2, (uint8_t *)first_msg, sizeof(first_msg) - 1u, 1000);
+
   HAL_TIM_Base_Start_IT(&htim6);
 
+  GPIO_PinState button_stable = GPIO_PIN_RESET;
+  GPIO_PinState button_last = GPIO_PIN_RESET;
+  uint32_t button_changed_at = HAL_GetTick();
   /* USER CODE END 2 */
-  unsigned char first_msg[] = "\r\n--- Raspberry / STM32 Communication ---\r\n";
-  HAL_UART_Transmit(&huart2, first_msg, sizeof(first_msg), 1000);
+
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_0) == GPIO_PIN_SET) {
-    	HAL_GPIO_TogglePin(GPIOD, GPIO_PIN_14);
-    	do {
-    		HAL_Delay(200);
-    	} while(HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_0) == GPIO_PIN_SET);
-
+    /* 1. The timer asked for a frame: build and send it here, in thread mode,
+     *    never inside the interrupt (HAL_UART_Transmit blocks). */
+    if (broadcast_due) {
+      broadcast_due = 0;
+      HAL_GPIO_TogglePin(GPIOD, GPIO_PIN_15);
+      char frame[FRAME_MAX_LEN];
+      size_t len = frame_build(frame, sizeof frame, BROADCAST_VALUE);
+      if (len > 0u) {
+        HAL_UART_Transmit(&huart2, (uint8_t *)frame, (uint16_t)len, 100);
+      }
     }
 
+    /* 2. Button on PA0: toggle PD14 once per press. Non-blocking debounce:
+     *    accept a new level only after it has been stable BUTTON_DEBOUNCE_MS. */
+    GPIO_PinState now = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_0);
+    if (now != button_last) {
+      button_last = now;
+      button_changed_at = HAL_GetTick();
+    } else if (now != button_stable &&
+               (HAL_GetTick() - button_changed_at) >= BUTTON_DEBOUNCE_MS) {
+      button_stable = now;
+      if (button_stable == GPIO_PIN_SET) {
+        HAL_GPIO_TogglePin(GPIOD, GPIO_PIN_14);
+      }
+    }
   }
   /* USER CODE END WHILE */
 
@@ -123,36 +151,14 @@ int main(void)
   /* USER CODE END 3 */
 }
 
+/* Runs in interrupt context (TIM6_DAC_IRQHandler -> HAL_TIM_IRQHandler).
+ * Keep it short: just raise a flag for main(). TIM6 period with the clock tree
+ * below: 12.5 MHz / (100 + 1) / (63999 + 1) = ~1.93 Hz, i.e. a frame every ~0.52 s. */
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
-	unsigned char init[] = "TR";
-	unsigned char start[] = "AA";
-	unsigned char end[] = "ZZ";
-	int data = 0x555555;
-
-	uint8_t bytesDataLen = sizeof(data);
-	uint8_t filter = 0xFF;
-	HAL_GPIO_TogglePin(GPIOD, GPIO_PIN_15);
-	HAL_UART_Transmit(&huart2, init, sizeof(init), 100);
-	// Start Transmission
-	HAL_UART_Transmit(&huart2, start, sizeof(start), 1000);
-	/*for (int i = (bytesDataLen - 1) ; i >= 0 ; i--) {
-		char buffer[8];
-		data = data & filter;
-		sprintf(buffer, "%04d\n", data);
-		HAL_UART_Transmit(&huart2, (uint8_t*)buffer, sizeof(buffer), 1000);
-		filter = filter >> 8;
-	}*/
-
-	data &= filter;
-	char buffer[10];
-	sprintf(buffer, "%04d", data);
-	HAL_UART_Transmit(&huart2, (uint8_t*)buffer, 15, 100);
-
-	// End Transmission
-	HAL_UART_Transmit(&huart2, end, sizeof(end), 1000);
-	HAL_UART_Transmit(&huart2, (uint8_t*)"\n", 1, 1000);
-
+  if (htim->Instance == TIM6) {
+    broadcast_due = 1;
+  }
 }
 
 /**
@@ -311,8 +317,11 @@ static void MX_GPIO_Init(void)
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
-  /* User can add his own implementation to report the HAL error return state */
-
+  /* Stop here: returning would let main() carry on with a half-configured chip. */
+  __disable_irq();
+  while (1)
+  {
+  }
   /* USER CODE END Error_Handler_Debug */
 }
 

@@ -1,0 +1,3 @@
+-r rpi_reception/requirements.txt
+pytest>=8
+ruff>=0.5
