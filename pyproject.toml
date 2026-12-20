@@ -1,0 +1,15 @@
+# Tool config only. Dependencies: rpi_reception/requirements.txt (Pi), requirements-dev.txt (CI).
+
+[tool.pytest.ini_options]
+pythonpath = ["rpi_reception"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["frames", "uart_reception", "simulate"]
